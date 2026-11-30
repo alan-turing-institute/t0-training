@@ -10,6 +10,7 @@ from olmo_core.train.callbacks import ConfigSaverCallback
 from olmo_core.utils import seed_all
 
 from .config import ExperimentConfig
+from .olmo_core_patches import apply_patches
 
 log = logging.getLogger(__name__)
 
@@ -17,6 +18,8 @@ log = logging.getLogger(__name__)
 def train(config: ExperimentConfig):
     if get_rank() == 0:
         rich.print(config)
+
+    apply_patches()
 
     # Set RNG states on all devices.
     seed_all(config.init_seed)
