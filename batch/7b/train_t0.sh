@@ -3,6 +3,7 @@
 #SBATCH --nodes=4
 #SBATCH --ntasks-per-node=1
 #SBATCH --gpus-per-node=4
+#SBATCH --exclusive
 #SBATCH --time=24:00:00
 #SBATCH --output=logs/run1/%x-%j.out
 #SBATCH --error=logs/run1/%x-%j.err
@@ -46,6 +47,9 @@ if [[ ! "$MASTER_ADDR" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "MASTER_ADDR falling back to: $MASTER_ADDR"
 fi
 MASTER_PORT=29500
+
+# check no leftover/stale processes
+srun --nodes=$SLURM_NNODES --ntasks-per-node=1 nvidia-smi --query-compute-apps=pid,used_memory --format=csv
 
 srun bash -c "uv run --no-sync torchrun \
     --nnodes=$SLURM_NNODES \
