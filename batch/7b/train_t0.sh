@@ -37,6 +37,11 @@ export NCCL_CROSS_NIC="1"
 # verbose NCCL logging straight to stderr
 export NCCL_DEBUG=INFO
 
+# dump NCCL flight-recorder state on a collective timeout (#29)
+export TORCH_NCCL_TRACE_BUFFER_SIZE=2000
+export TORCH_NCCL_DUMP_ON_TIMEOUT=1
+export TORCH_NCCL_DEBUG_INFO_TEMP_FILE=logs/${RUN}/nccl_trace_${SLURM_JOB_ID}_rank_
+
 MASTER_HOST=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)
 MASTER_ADDR=$(srun --nodes=1 --ntasks=1 -w $MASTER_HOST hostname -i | tr -d ' ')
 echo "MASTER_HOST: $MASTER_HOST"
