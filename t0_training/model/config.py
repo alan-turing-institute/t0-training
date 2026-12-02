@@ -102,6 +102,6 @@ config_7b_yarn = dataclasses.replace(
     rope_beta_slow=1.0,
     rope_original_max_position_embeddings=8192,
     rope_attention_factor=1.2079441541679836,
-    # TODO: max_seq_len left at config_7b's default (4096) for now
-    # Should be adjusted after looking at seq length distribution in Dolci-Think-DPO-7B dataset
+    # Matches the OLMo 3 paper's 16K max sequence length for 7B Think DPO (Table 48)
+    max_seq_len=16384,
 )
