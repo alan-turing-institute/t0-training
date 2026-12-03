@@ -478,18 +478,17 @@ def sequence_logp(logp_sum, n_tokens, loss_type):
     return logp_sum / n_tokens if loss_type == "dpo_norm" else logp_sum
 
 def dpo_loss(policy_chosen, policy_rejected, ref_chosen, ref_rejected,
-             beta: float, label_smoothing: float = 0.0):
+             beta: float):
     logits = (policy_chosen - policy_rejected) - (ref_chosen - ref_rejected)
-    losses = (-F.logsigmoid(beta * logits) * (1 - label_smoothing)
-              - F.logsigmoid(-beta * logits) * label_smoothing)
+    losses = -F.logsigmoid(beta * logits)
     chosen_rewards = beta * (policy_chosen - ref_chosen).detach()
     rejected_rewards = beta * (policy_rejected - ref_rejected).detach()
     return losses.mean(), chosen_rewards, rejected_rewards
 ```
 
 Defaults follow the paper (Table 48, A.6.2): `loss_type="dpo_norm"`
-(length-normalised, i.e. per-token average log-prob) and `beta=5.0`;
-`label_smoothing=0.0`. Plain summed `"dpo"` is selectable by config. β=5
+(length-normalised, i.e. per-token average log-prob) and `beta=5.0`, with
+no label smoothing. Plain summed `"dpo"` is selectable by config. β=5
 goes with the averaged form: with summed log-probs, the implicit reward
 `β·(log πθ − log πref)` moves roughly |y| times faster per update (|y| in
 the thousands for Think traces), so the same β would mean a far stronger
@@ -724,7 +723,7 @@ RUN_CONFIG = DPORunConfig(
     tokenized_data=...,                        # Phase 4 output directory
     reference_cache_dir=...,                   # Phase 7; filename from the cache key
     training=DPOTrainingConfig(
-        loss_type="dpo_norm", beta=5.0, label_smoothing=0.0,
+        loss_type="dpo_norm", beta=5.0,
         optimizer="adamw", betas=(0.9, 0.999), max_lr=8e-8, weight_decay=0.0,
         grad_clip=1.0, lr_schedule="linear", warmup_ratio=0.1,
         global_batch_pairs=128, microbatch_pairs=1,   # accumulation = 128 / (world_size × microbatch_pairs)
