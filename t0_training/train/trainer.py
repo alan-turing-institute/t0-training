@@ -57,6 +57,11 @@ class TrainingConfig:
     # Disabled if None. 
     z_loss_multiplier: float | None = None
 
+    # FSDP gradient sync during gradient accumulation.
+    # If True, reduce-scatter after every microbatch, so gradients stay sharded (e.g. fp32: 4 B x params / world_size per GPU).
+    # If False, sync only on the last microbatch. FSDP keeps FULL unsharded fp32 gradients (e.g. fp32: 4 B x params per GPU, ~27 GiB for 7B) across microbatches.
+    grad_sync_every_microbatch: bool = True
+
     # Logging
     log_interval: int = 10
     # H100 SXM5 bf16 dense ~989 TFLOP/s; H100 NVL ~835 TFLOP/s
@@ -222,6 +227,16 @@ class Trainer:
             except ImportError:
                 pass
 
+    def _peak_memory_gib(self) -> tuple[float, float]:
+        """Peak GPU memory on this rank since the last call, in GiB, then reset the peak.
+
+        Returns (allocated, reserved): memory held by tensors, and memory held by PyTorch's caching allocator (allocated + cached free blocks). A large gap between the two points to fragmentation.
+        """
+        allocated = torch.cuda.max_memory_allocated(self.device) / 2**30
+        reserved = torch.cuda.max_memory_reserved(self.device) / 2**30
+        torch.cuda.reset_peak_memory_stats(self.device)
+        return allocated, reserved
+
     def _log(
         self,
         step: int,
@@ -238,10 +253,14 @@ class Trainer:
         actual_flops_per_gpu = (tokens_per_sec * self.flops_per_token) / self.world_size
         mfu = actual_flops_per_gpu / self.config.peak_flops_per_gpu
 
+        # Peak memory on rank 0 over the steps since the last report (ranks are symmetric under FSDP).
+        mem_alloc, mem_reserved = self._peak_memory_gib()
+
         z_loss_str = f"  z_loss={z_loss:.4f}" if z_loss is not None else ""
         print(
             f"step={step:6d}  loss={loss:.4f}{z_loss_str}  grad_norm={grad_norm:.3f}  "
-            f"lr={lr:.2e}  tok/s={tokens_per_sec:.0f}  MFU={mfu:.1%}",
+            f"lr={lr:.2e}  tok/s={tokens_per_sec:.0f}  MFU={mfu:.1%}  "
+            f"peak_mem={mem_alloc:.1f}/{mem_reserved:.1f} GiB (alloc/reserved)",
             flush=True,
         )
 
@@ -253,6 +272,8 @@ class Trainer:
                 "train/lr": lr,
                 "train/tokens_per_sec": tokens_per_sec,
                 "train/mfu": mfu,
+                "train/peak_mem_allocated_gib": mem_alloc,
+                "train/peak_mem_reserved_gib": mem_reserved,
             }
             if z_loss is not None:
                 metrics["train/z_loss"] = z_loss
@@ -316,9 +337,9 @@ class Trainer:
 
                 # keep track of whether this is the last microbatch
                 is_last = (micro_step == self.grad_accum_steps - 1)
-                # Suppress the gradient reduce-scatter on all but the final microbatch. 
-                # FSDP2 (fully_shard) uses set_requires_gradient_sync() to manage whether to sync.
-                if hasattr(self.model, "set_requires_gradient_sync"):
+
+                # If grad_sync_every_microbatch is False, suppress the gradient reduce-scatter on all but the final microbatch.
+                if not cfg.grad_sync_every_microbatch and hasattr(self.model, "set_requires_gradient_sync"):
                     self.model.set_requires_gradient_sync(is_last)
                 logits = self.model(input_ids)          # (B, T, V)
                 flat_logits = logits.view(-1, logits.size(-1))  # (B*T, V) = microbatch no. of tokens, vocab size, the values here are probabilities for each token in the vocab
@@ -375,6 +396,16 @@ class Trainer:
             self.global_step = step + 1
             self.global_train_tokens_seen += self.tokens_per_step
             self.global_train_petaflops += (self.flops_per_token * self.tokens_per_step) / 1e15
+
+            # Peak memory of each of the first 3 steps of this run, regardless of log_interval:
+            # step 1 has no optimizer state yet (AdamW creates it in the first optimizer.step()),
+            # so step 2 onwards is the steady-state peak.
+            if step - start_step < 3 and self.rank == 0:
+                mem_alloc, mem_reserved = self._peak_memory_gib()
+                print(
+                    f"step={step + 1:6d}  peak_mem={mem_alloc:.1f}/{mem_reserved:.1f} GiB (alloc/reserved)",
+                    flush=True,
+                )
 
             if (step + 1) % cfg.log_interval == 0:
                 t_now = time.perf_counter()

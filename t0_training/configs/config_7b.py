@@ -21,7 +21,7 @@ RUN_CONFIG = RunConfig(
     training=TrainingConfig(
         # max_steps left unset as scripts/train.py computes one epoch of the dataset at runtime.
         global_batch_size=262_144,
-        rank_microbatch_tokens=4_096,  # halved again vs olmo3-7B.yaml's 8192 to fix OOM (#29)
+        rank_microbatch_tokens=8192,
         seq_len=2048,  # sequence_length in olmo3-7B.yaml; model max_seq_len stays 4096
         warmup_steps=100,
         max_lr=1e-3,
@@ -31,6 +31,8 @@ RUN_CONFIG = RunConfig(
         # OLMo3's own recipe (OLMo-3-1025-7B-pretrain-1.py); guards against
         # logit magnitude drift under bf16. See TrainingConfig.z_loss_multiplier.
         z_loss_multiplier=1e-5,
+        # Reduce-scatter gradients after every microbatch so they stay sharded
+        grad_sync_every_microbatch=True,
         log_interval=10,
         save_dir="checkpoints/7b",
         save_interval=1000,
