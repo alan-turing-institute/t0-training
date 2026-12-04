@@ -57,6 +57,13 @@ class TrainingConfig:
     # Disabled if None. 
     z_loss_multiplier: float | None = None
 
+    # FSDP gradient sync during gradient accumulation.
+    # True: reduce-scatter after every microbatch, so gradients stay sharded (e.g. fp32: 4 B x params / world_size per GPU).
+    #   More communication, overlapped with backward.
+    # False: sync only on the last microbatch. FSDP then keeps FULL unsharded fp32 gradients (e.g. fp32: 4 B x params per GPU, ~27 GiB for 7B) across microbatches.
+    #   Less communication, much more memory: only for small models or slow inter-node links.
+    grad_sync_every_microbatch: bool = True
+
     # Logging
     log_interval: int = 10
     # H100 SXM5 bf16 dense ~989 TFLOP/s; H100 NVL ~835 TFLOP/s
@@ -316,9 +323,10 @@ class Trainer:
 
                 # keep track of whether this is the last microbatch
                 is_last = (micro_step == self.grad_accum_steps - 1)
-                # Suppress the gradient reduce-scatter on all but the final microbatch. 
-                # FSDP2 (fully_shard) uses set_requires_gradient_sync() to manage whether to sync.
-                if hasattr(self.model, "set_requires_gradient_sync"):
+
+                # If grad_sync_every_microbatch is not True, suppress the gradient reduce-scatter on all but the final microbatch
+                # (see TrainingConfig.grad_sync_every_microbatch: saves communication but keeps full unsharded gradients on every GPU).
+                if not cfg.grad_sync_every_microbatch and hasattr(self.model, "set_requires_gradient_sync"):
                     self.model.set_requires_gradient_sync(is_last)
                 logits = self.model(input_ids)          # (B, T, V)
                 flat_logits = logits.view(-1, logits.size(-1))  # (B*T, V) = microbatch no. of tokens, vocab size, the values here are probabilities for each token in the vocab
