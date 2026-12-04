@@ -32,8 +32,6 @@ RUN_CONFIG = RunConfig(
         # logit magnitude drift under bf16. See TrainingConfig.z_loss_multiplier.
         z_loss_multiplier=1e-5,
         # Reduce-scatter gradients after every microbatch so they stay sharded
-        # (~7 GiB/GPU for 7B on 4 GPUs) instead of ~27 GiB of full fp32 gradients
-        # held across microbatches. See TrainingConfig.grad_sync_every_microbatch.
         grad_sync_every_microbatch=True,
         log_interval=10,
         save_dir="checkpoints/7b",

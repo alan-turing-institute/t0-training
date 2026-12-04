@@ -58,10 +58,8 @@ class TrainingConfig:
     z_loss_multiplier: float | None = None
 
     # FSDP gradient sync during gradient accumulation.
-    # True: reduce-scatter after every microbatch, so gradients stay sharded (e.g. fp32: 4 B x params / world_size per GPU).
-    #   More communication, overlapped with backward.
-    # False: sync only on the last microbatch. FSDP then keeps FULL unsharded fp32 gradients (e.g. fp32: 4 B x params per GPU, ~27 GiB for 7B) across microbatches.
-    #   Less communication, much more memory: only for small models or slow inter-node links.
+    # If True, reduce-scatter after every microbatch, so gradients stay sharded (e.g. fp32: 4 B x params / world_size per GPU).
+    # If False, sync only on the last microbatch. FSDP keeps FULL unsharded fp32 gradients (e.g. fp32: 4 B x params per GPU, ~27 GiB for 7B) across microbatches.
     grad_sync_every_microbatch: bool = True
 
     # Logging
@@ -232,9 +230,7 @@ class Trainer:
     def _peak_memory_gib(self) -> tuple[float, float]:
         """Peak GPU memory on this rank since the last call, in GiB, then reset the peak.
 
-        Returns (allocated, reserved): memory held by tensors, and memory held by
-        PyTorch's caching allocator (allocated + cached free blocks). A large gap
-        between the two points to fragmentation.
+        Returns (allocated, reserved): memory held by tensors, and memory held by PyTorch's caching allocator (allocated + cached free blocks). A large gap between the two points to fragmentation.
         """
         allocated = torch.cuda.max_memory_allocated(self.device) / 2**30
         reserved = torch.cuda.max_memory_reserved(self.device) / 2**30
@@ -342,8 +338,7 @@ class Trainer:
                 # keep track of whether this is the last microbatch
                 is_last = (micro_step == self.grad_accum_steps - 1)
 
-                # If grad_sync_every_microbatch is not True, suppress the gradient reduce-scatter on all but the final microbatch
-                # (see TrainingConfig.grad_sync_every_microbatch: saves communication but keeps full unsharded gradients on every GPU).
+                # If grad_sync_every_microbatch is False, suppress the gradient reduce-scatter on all but the final microbatch.
                 if not cfg.grad_sync_every_microbatch and hasattr(self.model, "set_requires_gradient_sync"):
                     self.model.set_requires_gradient_sync(is_last)
                 logits = self.model(input_ids)          # (B, T, V)
