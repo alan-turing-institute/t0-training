@@ -30,10 +30,10 @@ never touched.
 |--------|-----------|
 | **YaRN RoPE as a second code path** | Required to match `Olmo-3-7B-Think-SFT`'s real positional encoding — not optional, since its `attention_factor` scales attention at every position, not just beyond the original 8k context. As in HF's Olmo3, YaRN applies only to the 8 full-attention layers; the 24 sliding-window layers keep plain RoPE. |
 | **Logit parity as the import gate** | The only reliable way to confirm the HF → internal weight mapping is correct before spending any compute training on it. |
-| **Seeding ≠ resuming** | `CheckpointManager` stays untouched; a new flat-file loader seeds the policy before FSDP sharding, instead of stretching DCP resume to do a different job. |
+| **Loading initial weights ≠ resuming** | `CheckpointManager` stays untouched; a new flat-file loader loads the policy's initial weights before FSDP sharding, instead of stretching DCP resume to do a different job. |
 | **New preference-pair dataset class** | `Dolci-Think-DPO-7B`'s `{prompt, chosen, rejected}` schema doesn't fit `NumpyDataset`/`ConcatNumpyDataset`'s flat-token-stream model at all. |
 | **Right-padding, not packing** | With causal attention, right-padded batches give the same real-token outputs as running each sequence alone (up to bf16 kernel rounding), so no model changes are needed. Matches AI2's default for 7B Think DPO. |
-| **Cached reference log-probs, no reference model** | As in `open-instruct`'s current DPO code (`main`): the seeded policy computes every pair's reference log-probs once, before the first update, and training looks them up by example index. A few MB instead of a second 7B model. |
+| **Cached reference log-probs, no reference model** | As in `open-instruct`'s current DPO code (`main`): the initial policy computes every pair's reference log-probs once, before the first update, and training looks them up by example index. A few MB instead of a second 7B model. |
 | **Hyperparameters from the OLMo 3 paper** | Table 48 (7B Think DPO) is the authority: 150k pairs, 1 epoch, length-normalised DPO (`dpo_norm`), β=5, LR 8e-8, linear decay, warmup ratio 0.1, 128 pairs per step, max length 16K. The published launch script supplies what the table doesn't: weight decay 0 and gradient clipping at 1.0 (via its DeepSpeed config). `open-instruct`'s `main`-branch code defaults are not used as a source, since they differ from those at the run's recorded commit. |
 
 ### Compatibility check against the real checkpoint (do this first)
@@ -155,7 +155,7 @@ classes, not this repo's `t0_training/model/` classes).
    its random init.
 4. Save the mapped state dict as a single flat file (plain `torch.save`, not
    `torch.distributed.checkpoint`) — see Phase 3 for why this is the right
-   format for a seed checkpoint, not DCP's sharded format.
+   format for the initial weights, not DCP's sharded format.
 
 ### Phase 2 validation — logit parity
 
@@ -206,10 +206,10 @@ The `validate_logit_parity` function checks:
 
 ---
 
-## Phase 3: Seeding vs. resuming — a deliberate design split
+## Phase 3: Loading initial weights vs. resuming — a deliberate design split
 
 **Files:** `train/checkpoint.py` (`CheckpointManager` unchanged; new
-standalone `load_seed_checkpoint(model, path)` helper alongside it).
+standalone `load_initial_weights(model, path)` helper alongside it).
 The call from `scripts/train_dpo.py` is added in Phase 9.
 
 **Decision: don't extend `CheckpointManager`.** Load the Phase 2 state dict
@@ -221,31 +221,31 @@ checkpoint and resume the DPO run itself, mid-training, same as pretraining.
 Why: `CheckpointManager.load()` is built specifically for *resuming an
 interrupted run* — it always loads model + optimizer state together via DCP
 (sharded format), invoked via `latest_checkpoint()` under the current run's
-own `save_dir`. Seeding is a different problem: it happens *before* FSDP
+own `save_dir`. Loading the initial weights is a different problem: it happens *before* FSDP
 sharding even exists (Phase 2's flat, unsharded state dict), while DCP
 resume happens *after* (each rank's own shard). Extending `CheckpointManager`
 to support both would work, but solves two problems with one mechanism.
 
 ```python
 model = Transformer(config_7b_yarn).cuda()  # fp32, as in scripts/train.py
-load_seed_checkpoint(model, "checkpoints/olmo3-7b-think-sft-imported.pt")
+load_initial_weights(model, "checkpoints/olmo3-7b-think-sft-imported.pt")
 model = compile_model(model)             # unchanged from the pretraining path
 model = wrap_model_fsdp(model)           # unchanged from the pretraining path
 optimizer = build_optimizer(model, ...)  # fresh optimizer, step 0 — this is a new run
 ```
 
-`load_seed_checkpoint` will be
+`load_initial_weights` will be
 `model.load_state_dict(torch.load(path, mmap=True, map_location="cpu"), strict=True)`.
 Three details matter:
 
-- **Order: seed → compile → wrap.** `compile_model` replaces each block
+- **Order: load → compile → wrap.** `compile_model` replaces each block
   with a `torch.compile` wrapper, which renames its parameters
   (`blocks.0.attn.wq.weight` → `blocks.0._orig_mod.attn.wq.weight`), so
   the flat state dict only loads before compilation. Phase 8 adds an
-  activation-checkpoint wrap between seeding and compiling (seed →
+  activation-checkpoint wrap between loading and compiling (load →
   checkpoint-wrap → compile → wrap).
 - **No `assign=True`** (unlike `scripts/import_hf_checkpoint.py`). The
-  seed file is bf16, but `wrap_model_fsdp` requires fp32 params as the
+  initial-weights file is bf16, but `wrap_model_fsdp` requires fp32 params as the
   optimizer master. A plain `load_state_dict` copies the bf16 values into
   the existing fp32 params; `assign=True` would make them bf16 and the
   wrap would raise.
@@ -254,18 +254,18 @@ Three details matter:
   of each holding its own.
 
 When resuming an interrupted DPO run, `trainer.resume_from_latest()`
-overwrites the seeded weights with the run's own DCP checkpoint, so seeding
-first is harmless; `scripts/train_dpo.py` will skip it when
+overwrites the initial weights with the run's own DCP checkpoint, so loading
+them first is harmless; `scripts/train_dpo.py` will skip it when
 `latest_checkpoint()` finds one, to avoid the wasted load.
 
 ### Phase 3 validation
 
-- CPU unit tests (tiny config): seeded params are fp32 and equal the bf16
+- CPU unit tests (tiny config): loaded params are fp32 and equal the bf16
   values from the file; a missing or misnamed key fails the strict load;
-  a seeded model still compiles and runs forward.
+  a loaded model still compiles and runs forward.
 - GPU test (single-process `torchrun`, like the existing FSDP tests):
-  seed → compile → wrap, and check the wrapped model's logits match the
-  unwrapped seeded model's on the same input.
+  load → compile → wrap, and check the wrapped model's logits match the
+  unwrapped loaded model's on the same input.
 
 ---
 
@@ -542,12 +542,12 @@ There is no separate reference model. The design follows
 `open-instruct`'s current `build_reference_logprobs_cache` (`main`); at
 the run's recorded commit, `get_cache_ref_logprobs` instead kept the cache
 in memory in dataloader order and recomputed it on every launch: before the first optimizer step, the
-seeded policy itself (which at step 0 *is* the reference) runs once over
+initial policy itself (which at step 0 *is* the reference) runs once over
 the whole training set in eval mode under `torch.no_grad()`. Each pair's
 reference values are stored and looked up during training by the pair's
 `index`.
 
-- **Same model, same kernels.** The cache is computed with the seeded,
+- **Same model, same kernels.** The cache is computed with the initial,
   activation-checkpointed, compiled, FSDP-wrapped policy, so at step 0 the
   policy's log-probs match the cached ones and the first loss is ln 2.
   Match, not bit-identical: the cache pass runs without gradients and
@@ -565,7 +565,7 @@ reference values are stored and looked up during training by the pair's
   all-reduce (max) combines them, and any index still holding a sentinel
   is an error.
 - **Saved to disk, keyed.** Saved with `torch.save`, with a filename that
-  hashes the seed checkpoint's identity, the tokenized dataset's identity
+  hashes the reference checkpoint's identity, the tokenized dataset's identity
   and `max_seq_len`. An existing file with the same key is reused.
 - **Built only at step 0.** With no training checkpoint: build (or load)
   the cache, then train. When resuming and the cache file is missing:
@@ -575,8 +575,8 @@ reference values are stored and looked up during training by the pair's
   computed its reference from the partly trained policy; on `main` this
   happens if the cache file is missing.)
 - **Rebuilding from the original model.** `scripts/train_dpo.py
-  --build-reference-cache-only` seeds from the seed checkpoint (never from
-  a training checkpoint), writes the cache and exits. The seed checkpoint
+  --build-reference-cache-only` loads the reference checkpoint (never
+  a training checkpoint), writes the cache and exits. The reference checkpoint
   is never written to (training writes only DCP checkpoints under the
   run's `save_dir`), so the cache can always be recomputed from the
   original model.
@@ -589,7 +589,7 @@ reference values are stored and looked up during training by the pair's
 - At step 0, the policy's log-probs on a batch match the cached values
   within a small tolerance, so the loss is ≈ ln 2 (within tolerance).
 - Resuming with no cache file raises; `--build-reference-cache-only` reads
-  the seed file, not a training checkpoint.
+  the reference checkpoint, not a training checkpoint.
 
 ---
 
@@ -660,11 +660,11 @@ linear decay to 0. The cosine path stays unchanged. Defaults:
 **Activation checkpointing.** Opt-in, wrapping every `TransformerBlock`
 with PyTorch's `checkpoint_wrapper`. Without it, one 16k-token pair needs
 ~150 GB of activations per GPU, and FSDP doesn't shard activations, so
-more GPUs wouldn't help. Order: build → seed → checkpoint-wrap → compile →
+more GPUs wouldn't help. Order: build → load initial weights → checkpoint-wrap → compile →
 FSDP wrap (the same order as OLMo-core's train module). Unlike
 `torch.compile`, the wrapper leaves `state_dict()` keys unchanged (it
 hooks them to strip its `_checkpoint_wrapped_module.` prefix), so it
-needs no change to `load_seed_checkpoint`. Off by default, so pretraining
+needs no change to `load_initial_weights`. Off by default, so pretraining
 is unaffected.
 
 **Variable sequence lengths under `torch.compile`.** Every micro-step has
@@ -690,7 +690,7 @@ counted from each actual batch, since the pretraining `Trainer`'s fixed
 
 **Checkpointing and resume.** `CheckpointManager` saves the policy, the
 optimizer and the `DPOTrainer` state (step, epoch, micro-batches consumed,
-RNG). On resume: seeding is skipped, the policy and optimizer load from
+RNG). On resume: loading the initial weights is skipped, the policy and optimizer load from
 the latest checkpoint, the reference cache is loaded (never rebuilt;
 Phase 7), and the loader re-creates the epoch's seeded
 `DistributedSampler` order and skips the micro-batches already consumed.
@@ -719,7 +719,7 @@ next to `RunConfig`; `DPOTrainingConfig` in `train/dpo_trainer.py`, next to
 ```python
 RUN_CONFIG = DPORunConfig(
     model=config_7b_yarn,                      # max_seq_len=16384 (set in Phase 4)
-    seed_checkpoint="checkpoints/olmo3-7b-think-sft-imported.pt",
+    ref_checkpoint="checkpoints/olmo3-7b-think-sft-imported.pt",
     tokenized_data=...,                        # Phase 4 output directory
     reference_cache_dir=...,                   # Phase 7; filename from the cache key
     training=DPOTrainingConfig(
@@ -743,7 +743,7 @@ about 149,999 // 128 = 1,171 steps (Phase 4 drops only pairs left with no
 trainable tokens and pairs with a literal EOS in the chosen response).
 
 `scripts/train_dpo.py` follows `scripts/train.py`'s structure:
-`init_distributed()` → build the policy (seed unless resuming →
+`init_distributed()` → build the policy (load initial weights unless resuming →
 checkpoint-wrap → compile → FSDP wrap) → load the tokenized data and
 loader → reference cache (build at step 0, load, or error, per Phase 7) →
 optimizer → `DPOTrainer(...).resume_from_latest()` → `train()`. It also

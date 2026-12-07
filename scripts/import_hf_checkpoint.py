@@ -1,5 +1,5 @@
 """Imports a HF checkpoint into t0_training/model/transformer.py's Transformer
-class and saves a flat seed checkpoint for DPO training.
+class and saves a flat checkpoint of the initial weights for DPO training.
 
 Usage:
     uv run --no-sync python scripts/import_hf_checkpoint.py \\

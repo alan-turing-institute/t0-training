@@ -32,7 +32,7 @@ def restore_rng_state(state: dict[str, Any]) -> None:
         torch.cuda.set_rng_state(state["cuda"])
 
 
-def load_seed_checkpoint(model: torch.nn.Module, path: str | Path) -> None:
+def load_initial_weights(model: torch.nn.Module, path: str | Path) -> None:
     """Loads a flat (unsharded) state dict, e.g. scripts/import_hf_checkpoint.py's
     output, into a freshly built model to start a new run from.
 
@@ -43,7 +43,7 @@ def load_seed_checkpoint(model: torch.nn.Module, path: str | Path) -> None:
     # compile_model() (torch.compile) adds _orig_mod to the state dict keys;
     # raise if the model has already been compiled
     if any("_orig_mod" in key for key in model.state_dict()):
-        raise ValueError("load_seed_checkpoint must be called before compile_model().")
+        raise ValueError("load_initial_weights must be called before compile_model().")
     
     state_dict = torch.load(path, mmap=True, map_location="cpu", weights_only=True)
     model.load_state_dict(state_dict, strict=True)
