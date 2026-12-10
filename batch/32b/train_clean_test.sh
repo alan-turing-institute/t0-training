@@ -3,6 +3,7 @@
 #SBATCH --nodes=16
 #SBATCH --ntasks-per-node=1
 #SBATCH --gpus-per-node=4
+#SBATCH --exclusive
 #SBATCH --time=05:00:00
 #SBATCH --output=logs/test1/%x-%j.out
 #SBATCH --error=logs/test1/%x-%j.err
@@ -46,6 +47,9 @@ if [[ ! "$MASTER_ADDR" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "MASTER_ADDR falling back to: $MASTER_ADDR"
 fi
 MASTER_PORT=29500
+
+# check no leftover/stale processes
+srun --nodes=$SLURM_NNODES --ntasks-per-node=1 nvidia-smi --query-compute-apps=pid,used_memory --format=csv
 
 # torch.compile's Triton JIT cache defaults to ~/.triton/cache, which sits on the
 # shared Lustre filesystem. Concurrent ranks compiling the same kernel there can race

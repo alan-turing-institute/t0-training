@@ -260,6 +260,7 @@ def build_experiment_config(
             param_dtype=DType[dp_cfg.get("param_dtype", "bfloat16")],
             reduce_dtype=DType[dp_cfg.get("reduce_dtype", "float32")],
             shard_degree=dp_cfg.get("shard_degree"),
+            prefetch_factor=int(dp_cfg.get("prefetch_factor", 0)),
         ),
         ac_config=ac_config,
         max_grad_norm=float(tm.get("max_grad_norm", 1.0)),
