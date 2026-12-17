@@ -1,5 +1,6 @@
 import torch
 import torch.distributed as dist
+from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import checkpoint_wrapper
 from torch.distributed.device_mesh import init_device_mesh
 from torch.distributed.fsdp import MixedPrecisionPolicy
 from torch.distributed.fsdp import fully_shard
@@ -10,7 +11,7 @@ from t0_training.model.transformer import Transformer
 # https://github.com/allenai/OLMo-core/blob/main/src/olmo_core/distributed/fsdp.py
 
 
-def compile_model(model: Transformer) -> Transformer:
+def compile_model(model: Transformer, dynamic: bool | None = None) -> Transformer:
     """Apply torch.compile() to each TransformerBlock individually (matches
     olmo-core's compile_model=True / apply_compile(), which compiles per-block
     since the repeated structure across layers compiles once and reuses the
@@ -21,9 +22,30 @@ def compile_model(model: Transformer) -> Transformer:
     Fuses elementwise chains (RMSNorm, SwiGLU, QK-norm, rotary) that eager
     mode would otherwise execute as separate kernels, each materialising a
     full-size intermediate tensor that autograd keeps alive until backward.
+
+    `dynamic` is passed to torch.compile. The default (None) keeps pretraining's
+    behaviour; DPO passes True, since every micro-batch has a different padded
+    length and the blocks would otherwise recompile for new lengths.
     """
     for i, block in enumerate(model.blocks):
-        model.blocks[i] = torch.compile(block)
+        model.blocks[i] = torch.compile(block, dynamic=dynamic)
+    return model
+
+
+def apply_activation_checkpointing(model: Transformer) -> Transformer:
+    """Wrap every TransformerBlock with PyTorch's checkpoint_wrapper (non-reentrant),
+    so only each block's input is kept for backward and the block is recomputed
+    there. Matches OLMo-core's full activation checkpointing.
+
+    Order: load initial weights -> this -> compile_model -> wrap_model_fsdp
+    (as OLMo-core's train module). The wrapper strips its
+    `_checkpoint_wrapped_module.` prefix from state_dict() keys, so checkpoints
+    are unaffected.
+    """
+    if any("_orig_mod" in key for key in model.state_dict()):
+        raise ValueError("apply_activation_checkpointing must be called before compile_model().")
+    for i, block in enumerate(model.blocks):
+        model.blocks[i] = checkpoint_wrapper(block)
     return model
 
 

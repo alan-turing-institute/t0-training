@@ -29,7 +29,7 @@ from t0_training.distributed import compile_model, init_distributed, wrap_model_
 from t0_training.model.config import TransformerConfig
 from t0_training.model.transformer import Transformer
 from t0_training.train import load_initial_weights
-from t0_training.train.dpo_loss import dpo_loss, sequence_logp, sequence_logps
+from t0_training.train.dpo_loss import dpo_loss, dpo_logp, sequence_logps
 from t0_training.train.reference_cache import cache_key, cache_path, load_or_build_reference_cache
 
 CONFIG = TransformerConfig(
@@ -128,10 +128,10 @@ def main():
     for i in range(N_PAIRS):
         batch = PreferenceCollator(PAD_ID)([dataset[i]])
         logp_sum, n_tokens = sequence_logps(model(batch["input_ids"].cuda()), batch["labels"].cuda(), REAL_VOCAB)
-        policy = sequence_logp(logp_sum, n_tokens, "dpo_norm")
+        policy = dpo_logp(logp_sum, n_tokens, "dpo_norm")
         c_sum, c_n, r_sum, r_n = cache.lookup(batch["index"], "cuda")
-        loss, _, _ = dpo_loss(policy[:1], policy[1:], sequence_logp(c_sum, c_n, "dpo_norm"),
-                              sequence_logp(r_sum, r_n, "dpo_norm"), beta=5.0)
+        loss, _, _ = dpo_loss(policy[:1], policy[1:], dpo_logp(c_sum, c_n, "dpo_norm"),
+                              dpo_logp(r_sum, r_n, "dpo_norm"), beta=5.0)
         loss.backward()
         worst_loss = max(worst_loss, abs(loss.item() - math.log(2)))
     _check(worst_loss < 5e-3, f"step-0 loss is ln 2 within tolerance (max |loss - ln 2| = {worst_loss:.2e})")

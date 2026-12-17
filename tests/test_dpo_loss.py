@@ -11,7 +11,7 @@ from t0_training.train.dpo_loss import (
     dpo_loss,
     log_softmax_and_gather,
     reward_metrics,
-    sequence_logp,
+    dpo_logp,
     sequence_logps,
 )
 
@@ -27,7 +27,7 @@ DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 def test_identical_policy_and_reference_gives_ln2(loss_type):
     logp_sum = torch.tensor([-50.0, -12.5, -300.0, -7.0])
     n_tokens = torch.tensor([10, 5, 100, 7])
-    v = sequence_logp(logp_sum, n_tokens, loss_type)
+    v = dpo_logp(logp_sum, n_tokens, loss_type)
     chosen, rejected = v[:2], v[2:]
     loss, cr, rr = dpo_loss(chosen, rejected, chosen.clone(), rejected.clone(), beta=5.0)
     assert loss.item() == pytest.approx(math.log(2), abs=1e-7)
@@ -52,7 +52,7 @@ def test_hand_calculated_dpo_and_dpo_norm():
 
     # dpo_norm (per-token averages): policy -2, -3; reference -2.2, -2.75
     # margin = (-2 - -3) - (-2.2 - -2.75) = 1 - 0.55 = 0.45
-    s = lambda x, n: sequence_logp(x, n, "dpo_norm")  # noqa: E731
+    s = lambda x, n: dpo_logp(x, n, "dpo_norm")  # noqa: E731
     loss, cr, rr = dpo_loss(s(pol_c, n_c), s(pol_r, n_r), s(ref_c, n_c), s(ref_r, n_r), beta)
     assert loss.item() == pytest.approx(_softplus(-beta * 0.45), rel=1e-6)
     assert cr.item() == pytest.approx(beta * 0.2, rel=1e-5)  # -2 - -2.2
@@ -79,7 +79,7 @@ def test_reward_metrics():
 
 def test_unknown_loss_type_raises():
     with pytest.raises(ValueError, match="loss_type"):
-        sequence_logp(torch.tensor([1.0]), torch.tensor([1]), "simpo")
+        dpo_logp(torch.tensor([1.0]), torch.tensor([1]), "simpo")
 
 
 # ---------------------------------------------------------------------------
@@ -178,7 +178,7 @@ def test_end_to_end_chosen_rejected_split():
     labels = torch.randint(0, V, (2 * B, T), device=DEVICE)
     labels[:, :3] = IGNORE_INDEX
     logp_sum, n = sequence_logps(logits, labels, V)
-    v = sequence_logp(logp_sum, n, "dpo_norm")
+    v = dpo_logp(logp_sum, n, "dpo_norm")
     ref = v.detach()
     loss, cr, rr = dpo_loss(v[:B], v[B:], ref[:B], ref[B:], beta=5.0)
     assert loss.item() == pytest.approx(math.log(2), abs=1e-6)  # policy == reference

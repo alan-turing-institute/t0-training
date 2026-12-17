@@ -151,6 +151,9 @@ def compute_reference_cache(
         if log_every and rank == 0 and (step + 1) % log_every == 0:
             print(f"  reference cache: {step + 1}/{len(batches)} batches on rank 0", flush=True)
     model.train(was_training)
+    # reshard() to drop bf16 gathered copies of the top level model weights
+    if hasattr(model, "reshard"):
+        model.reshard()
 
     if distributed:
         for t in (chosen_sum, rejected_sum, chosen_n, rejected_n):

@@ -474,7 +474,7 @@ trainable positions and the number of trainable tokens. Both loss types
 come from these two numbers:
 
 ```python
-def sequence_logp(logp_sum, n_tokens, loss_type):
+def dpo_logp(logp_sum, n_tokens, loss_type):
     return logp_sum / n_tokens if loss_type == "dpo_norm" else logp_sum
 
 def dpo_loss(policy_chosen, policy_rejected, ref_chosen, ref_rejected,
@@ -550,6 +550,12 @@ reference values are stored and looked up during training by the pair's
 - **Same model, same kernels.** The cache is computed with the initial,
   activation-checkpointed, compiled, FSDP-wrapped policy, so at step 0 the
   policy's log-probs match the cached ones and the first loss is ln 2.
+- **Resharded afterwards.** After a forward with no backward, FSDP2 leaves
+  the root module's parameters (embedding, final norm, `lm_head`) unsharded,
+  and `model.parameters()` returns those temporary bf16 copies. The cache
+  pass ends with `model.reshard()`, so the optimizer, built after it, holds
+  the fp32 shards; `DPOTrainer` checks that the optimizer's parameters are
+  the model's.
   Match, not bit-identical: the cache pass runs without gradients and
   training with them, and `torch.compile` builds separate graphs for the
   two, which can differ in the last bf16 digits. Checks use a small
@@ -596,7 +602,9 @@ reference values are stored and looked up during training by the pair's
 ## Phase 8: Training loop
 
 **Files:** `train/dpo_trainer.py` (new `DPOTrainer`, alongside the
-pretraining `Trainer`, which stays untouched), `train/scheduler.py`,
+pretraining `Trainer`, which stays untouched), `data/preference_dataset.py`
+(`PreferenceDataLoader`: the seeded `DistributedSampler` order, collation and
+resume skipping), `train/scheduler.py`,
 `distributed/fsdp.py` (activation checkpointing helper, and an opt-in
 `dynamic` argument for `compile_model`, so pretraining's compile is
 unchanged). Shared with pretraining: `CheckpointManager` and the scheduler
@@ -673,13 +681,21 @@ a different padded length, and the cache pass (no grad) and training
 sequence length (`dynamic=True`, or marking the sequence dimension
 dynamic) so they don't recompile at every new length.
 
+**Gradient sync during accumulation.** `grad_sync_every_microbatch`,
+default `True`, as in the pretraining `TrainingConfig`: gradients are
+reduce-scattered after every micro-batch, so they stay sharded. With
+`False`, FSDP syncs only on the last micro-batch and keeps full unsharded
+fp32 gradients (~27 GiB for 7B) on every GPU in between, which the memory
+budget below does not allow for.
+
 **Gradient reduction** stays in fp32 (`wrap_model_fsdp`'s
 `reduce_dtype`). AI2's DeepSpeed bf16 ZeRO-3 setup reduced gradients in
 bf16 by default; fp32 is at least as precise, so this difference is
 accepted.
 
 **Logging, every step:** loss, chosen/rejected rewards, reward margin,
-reward accuracy and the other Phase 6 metrics, gradient norm and LR. Tokens are
+reward accuracy and the other Phase 6 metrics, gradient norm, LR and peak
+GPU memory (allocated and reserved, as the pretraining `Trainer`). Tokens are
 counted from each actual batch, since the pretraining `Trainer`'s fixed
 `tokens_per_step` doesn't apply:
 - tokens/sec for all computed tokens (including padding) and for real

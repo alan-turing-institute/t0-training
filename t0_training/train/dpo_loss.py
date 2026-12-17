@@ -56,10 +56,10 @@ def sequence_logps(logits: torch.Tensor, labels: torch.Tensor, real_vocab: int) 
 # logp_sum is shape [N] 
 # logp_sum_n for one sequence (n) = log P(tok_1 | prompt) + log P(tok_2 | prompt, tok_1) + ... + log P(EOS | prompt, ..., tok_n-1)
 
-def sequence_logp(logp_sum: torch.Tensor, n_tokens: torch.Tensor, loss_type: LossType) -> torch.Tensor:
-    """The per-sequence value the loss uses: the per-token average for
-    dpo_norm (paper A.6.2), the sum for dpo.
-    
+def dpo_logp(logp_sum: torch.Tensor, n_tokens: torch.Tensor, loss_type: LossType) -> torch.Tensor:
+    """The sequence log-prob as the loss type defines it: the per-token
+    average for dpo_norm (paper A.6.2); for dpo, the sum, returned unchanged.
+
     Parameters
     ----------
     logp_sum : torch.Tensor
@@ -84,7 +84,7 @@ def dpo_loss(
     beta: float,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Mean DPO loss over the pairs, plus per-pair chosen/rejected rewards
-    (detached). Inputs are per-pair values from `sequence_logp`.
+    (detached). Inputs are per-pair values from `dpo_logp`.
     
     Parameters
     ----------
@@ -99,13 +99,14 @@ def dpo_loss(
     beta : float
         Parameter controlling penalty for divergence from the reference model. Higher beta means more penalty for divergence.
     """
-    # (policy_chosen - policy_rejected) is how much more likely the policy thinks the chosen sequence is than the rejected one.
-    # (ref_chosen - ref_rejected) ""
-    # Difference between these is how much more the policy prefers the chosen sequence over the rejected one compared to the reference model.
+    # DPO loss
+    # How much more likely the policy is to predict the chosen sequence over the rejected one compared to the reference model.
     logits = (policy_chosen - policy_rejected) - (ref_chosen - ref_rejected)
     losses = -F.logsigmoid(beta * logits) # sigmoid compresses -inf to +inf to values between 0 and 1. negative log then means we minimise the loss.
-    chosen_rewards = beta * (policy_chosen - ref_chosen).detach() # how much more likely the policy thinks the chosen sequence is vs the reference model
-    rejected_rewards = beta * (policy_rejected - ref_rejected).detach() # ""
+
+    # For logging only - how much more likely the policy is to predict the sequence vs the reference model. 
+    chosen_rewards = beta * (policy_chosen - ref_chosen).detach()
+    rejected_rewards = beta * (policy_rejected - ref_rejected).detach()
     return losses.mean(), chosen_rewards, rejected_rewards
 
 

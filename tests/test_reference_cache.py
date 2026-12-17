@@ -10,7 +10,7 @@ import torch
 
 from t0_training.data.preference_dataset import PreferenceCollator, PreferencePairDataset
 from t0_training.model.transformer import Transformer
-from t0_training.train.dpo_loss import dpo_loss, sequence_logp, sequence_logps
+from t0_training.train.dpo_loss import dpo_loss, dpo_logp, sequence_logps
 from t0_training.train import reference_cache as rc
 from tests.test_reference_cache_dist import CONFIG, N_PAIRS, PAD_ID, REAL_VOCAB, write_tiny_dataset
 
@@ -146,8 +146,8 @@ def test_step0_loss_is_ln2(tiny):
     for i in range(N_PAIRS):
         batch = PreferenceCollator(PAD_ID)([dataset[i]])
         logp_sum, n_tokens = sequence_logps(model(batch["input_ids"].cuda()), batch["labels"].cuda(), REAL_VOCAB)
-        policy = sequence_logp(logp_sum, n_tokens, "dpo_norm")
+        policy = dpo_logp(logp_sum, n_tokens, "dpo_norm")
         c_sum, c_n, r_sum, r_n = cache.lookup(batch["index"], "cuda")
-        loss, _, _ = dpo_loss(policy[:1], policy[1:], sequence_logp(c_sum, c_n, "dpo_norm"),
-                              sequence_logp(r_sum, r_n, "dpo_norm"), beta=5.0)
+        loss, _, _ = dpo_loss(policy[:1], policy[1:], dpo_logp(c_sum, c_n, "dpo_norm"),
+                              dpo_logp(r_sum, r_n, "dpo_norm"), beta=5.0)
         assert loss.item() == pytest.approx(math.log(2), abs=5e-3)
