@@ -24,3 +24,6 @@ venv/
 
 # MacOS
 .DS_Store
+
+# tokenized DPO data (scripts/tokenize_dpo_data.py)
+data/dpo/
